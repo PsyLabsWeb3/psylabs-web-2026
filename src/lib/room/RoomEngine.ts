@@ -141,6 +141,7 @@ export class RoomEngine {
   private spraying: { x: number; y: number; at: number; still: boolean } | null = null
   private sway = new THREE.Vector2()
   private idleFrames = 0
+  private badge: THREE.Mesh | null = null
   private casing: { mesh: THREE.Mesh; rest: Float32Array; moves: Uint8Array }[] = []
   private pressed: number | null = null
   private dragged = false
@@ -226,13 +227,14 @@ export class RoomEngine {
     this.manifest = await response.json() as RoomManifest
     const draco = new DRACOLoader().setDecoderPath({ js: dracoWrapper, wasm: dracoWasm })
     const file = this.lite ? '/models/psy-room-v02-lite.glb' : '/models/psy-room-v02.glb'
-    const [gltf, props, symbol, logo] = await Promise.all([
+    const [gltf, props, symbol, logo, glasses] = await Promise.all([
       new GLTFLoader().setDRACOLoader(draco).loadAsync(file, event => {
         this.callbacks.progress(event.total ? Math.round(event.loaded / event.total * 95) : 50)
       }),
       new GLTFLoader().setDRACOLoader(draco).loadAsync('/models/psy-props.glb'),
       new THREE.TextureLoader().loadAsync('/brand/psy-symbol-violet.png'),
       new THREE.TextureLoader().loadAsync('/brand/psy-imagotipo-violet.webp'),
+      new THREE.TextureLoader().loadAsync('/brand/psy-glasses.webp'),
     ])
     if (this.disposed) {
       draco.dispose()
@@ -248,6 +250,7 @@ export class RoomEngine {
     this.scene.add(this.camera)
     this.build(gltf.scene, symbol)
     this.scene.add(gltf.scene)
+    this.addBadge(glasses)
     this.addProps(props.scene)
     this.bar = new Bar(this.scene, this.sounds, () => this.startTrip())
     this.rack = new Rack(this.scene, symbol, this.sounds)
@@ -430,6 +433,22 @@ export class RoomEngine {
     this.casing.push({ mesh, rest, moves })
   }
 
+  /** The official glasses, printed on the front plate of the Macintosh. */
+  private addBadge(map: THREE.Texture) {
+    map.colorSpace = THREE.SRGBColorSpace
+    map.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy())
+    const material = bakedMaterial(map, 'none', false)
+    // Ink takes the light of the plastic around it
+    material.color.setRGB(.60, .55, .46)
+    material.transparent = true
+    material.depthWrite = false
+    const width = .034
+    this.badge = new THREE.Mesh(new THREE.PlaneGeometry(width, width * 55.77 / 128.32), material)
+    this.badge.position.set(-.1325, .8776, -3.8612)
+    this.badge.rotation.x = this.manifest!.screen.tilt
+    this.scene.add(this.badge)
+  }
+
   /** Where the open computer sits in the window, in CSS pixels, and the glass size that needs in metres. */
   private layout() {
     const width = this.host.clientWidth, height = this.host.clientHeight
@@ -464,6 +483,8 @@ export class RoomEngine {
     const { width, height } = this.glass()
     const cos = Math.cos(tilt), sin = Math.sin(tilt)
     const growX = (width - w) / 2, growY = height - h
+    // Keeps its size and its distance to the corner
+    if (this.badge) this.badge.position.x = -.1325 - growX
     for (const { mesh, rest, moves } of this.casing) {
       const attribute = mesh.geometry.getAttribute('position') as THREE.BufferAttribute
       const array = attribute.array as Float32Array
