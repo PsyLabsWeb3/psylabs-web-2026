@@ -1,5 +1,6 @@
 import * as THREE from 'three'
-import { bakedMaterial, roomUniforms } from './shaders'
+import { litHand } from './Hand'
+import { roomUniforms } from './shaders'
 
 /** The free part of the east wall, in metres: z runs to the visitor's right. */
 const WALL = { x: 4.5, z: .08, y: .15, width: 4.34, height: 3.2 }
@@ -13,6 +14,8 @@ export class Mural {
   readonly center = new THREE.Vector3(WALL.x, LOGO.y, LOGO.z)
   readonly width = LOGO.width
   complete = false
+  /** Paint is leaving the can right now. */
+  spraying = false
   private readonly height: number
   private readonly context: CanvasRenderingContext2D
   private readonly texture: THREE.CanvasTexture
@@ -66,14 +69,7 @@ export class Mural {
   }
 
   setHand(model: THREE.Object3D) {
-    model.traverse(object => {
-      if (!(object instanceof THREE.Mesh)) return
-      const source = object.material as THREE.MeshStandardMaterial
-      if (source.map) object.material = bakedMaterial(source.map, 'none', false)
-      object.frustumCulled = false
-      source.dispose()
-    })
-    this.hand.add(model)
+    this.hand.add(litHand(model))
   }
 
   /** Soft disc with a grainy edge, the footprint of one short burst. */
@@ -199,6 +195,7 @@ export class Mural {
       }
     }
 
+    this.spraying = spraying
     this.poseHand(time, dt, aim, spraying, camera, still)
     this.moveMist(dt, aim, spraying, camera)
     return finished

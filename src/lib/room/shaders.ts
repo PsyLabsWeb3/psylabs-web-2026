@@ -1,11 +1,30 @@
 import * as THREE from 'three'
 
+/** Official colors, in linear light. */
+export const BRAND = { yellow: new THREE.Color('#FDE53B'), violet: new THREE.Color('#843BFD'), blue: new THREE.Color('#3BB4FD') }
+const vec = ({ r, g, b }: THREE.Color) => `vec3(${[r, g, b].map(value => value.toFixed(4)).join()})`
+/** GLSL: the three colors, and `brand(t)` that walks through them and starts over at every whole number. */
+export const PALETTE = /* glsl */`
+  const vec3 BRAND_Y = ${vec(BRAND.yellow)}, BRAND_V = ${vec(BRAND.violet)}, BRAND_B = ${vec(BRAND.blue)};
+  vec3 brand(float t) {
+    t = fract(t) * 3.;
+    vec3 a = t < 1. ? BRAND_V : t < 2. ? BRAND_B : BRAND_Y;
+    vec3 b = t < 1. ? BRAND_B : t < 2. ? BRAND_Y : BRAND_V;
+    // Short passages: a long mix of blue and yellow would turn gray
+    return mix(a, b, smoothstep(.55, 1., fract(t)));
+  }
+`
+
 /** Values shared by every room material, so a power cut reaches the whole scene at once. */
 export const roomUniforms = {
   uPower: { value: 1 },
   uDetail: { value: null as THREE.Texture | null },
   /** How far the shutter is open, 0 to 1. */
   uGate: { value: 0 },
+  /** Color the servers give to the room, and how much of it. */
+  uTint: { value: new THREE.Vector4(1, 1, 1, 0) },
+  /** Lava lamp on the bar table. */
+  uLamp: { value: 1 },
   /** Seconds of ambient motion; stands still with reduced motion. */
   uTime: { value: 0 },
   /** The face on the idle Macintosh: it fades before Psy_OS starts. */
@@ -32,10 +51,27 @@ const powerFunction = (survivor: Survivor) => /* glsl */`
   uniform float uPower;
   uniform sampler2D uDetail;
   uniform float uGate;
+  uniform vec4 uTint;
+  uniform float uLamp;
   vec3 roomPower(vec3 c) {
     float luma = dot(c, vec3(.2126, .7152, .0722));
     vec3 dark = vec3(.045, .055, .12) * pow(luma, .7);
-    return mix(max(dark, c * ${survivorCode[survivor]}), c, uPower);
+    c = mix(max(dark, c * ${survivorCode[survivor]}), c, uPower);
+    if (uTint.a < .001) return c;
+    float light = dot(c, vec3(.2126, .7152, .0722));
+    vec3 dyed = mix(vec3(light), c, .22) * uTint.rgb / (dot(uTint.rgb, vec3(.2126, .7152, .0722)) * .6 + .30);
+    return mix(c, dyed, uTint.a * .92);
+  }
+  /** The lava lamp, with the shadow its own table casts on the floor. */
+  vec3 lampLight(vec3 baked, vec3 p, vec3 n) {
+    vec3 to = vec3(-4.27, 1.10, 2.68) - p;
+    float d = length(to);
+    float lit = max(dot(n, to / d), 0.) / (.10 + d * d) * .085;
+    if (p.y < .87) {
+      vec2 at = abs((p + to * (.88 - p.y) / to.y).xz - vec2(-4.25, 2.42)) - vec2(.22, .43);
+      lit *= smoothstep(-.05, .07, max(at.x, at.y));
+    }
+    return pow(baked, vec3(.62)) * vec3(.50, .17, 1.) * lit * uLamp;
   }
   /** Light that enters through the open shutter in the south wall. */
   vec3 gateLight(vec3 baked, vec3 p, vec3 n) {
@@ -43,15 +79,18 @@ const powerFunction = (survivor: Survivor) => /* glsl */`
     vec3 to = vec3(clamp(p.x, -1.2, 1.2), 1.2 * uGate, 4.5) - p;
     float d = length(to);
     to /= d;
-    float shape = max(to.z, 0.) * (.12 + .88 * max(dot(n, to), 0.)) / (1. + d * d * .16);
-    return pow(baked, vec3(.62)) * vec3(.30, 1., .38) * shape * uGate * 1.9;
+    float shape = max(to.z, 0.) * (.16 + .84 * max(dot(n, to), 0.)) / (1. + d * d * .10);
+    // Neon spilling over the frame and the wall around the opening
+    vec2 out_ = max(abs(p.xy - vec2(0., 1.31 * uGate)) - vec2(1.36, 1.31 * uGate), 0.);
+    shape += exp(-length(out_) * 2.3) * smoothstep(3.9, 4.4, p.z) * .30;
+    return pow(baked, vec3(.62)) * vec3(.012, 1., .062) * shape * uGate * 3.6;
   }
 `
 
 /** Unlit material: all the light is already in the baked texture. */
-export function bakedMaterial(map: THREE.Texture, survivor: Survivor, detail: boolean, { mural = false, neon = false } = {}) {
+export function bakedMaterial(map: THREE.Texture, survivor: Survivor, detail: boolean, { mural = false, neon = false, lamp = true } = {}) {
   const material = new THREE.MeshBasicMaterial({ map, toneMapped: false })
-  material.customProgramCacheKey = () => `baked-${survivor}-${detail}-${mural}-${neon}`
+  material.customProgramCacheKey = () => `baked-${survivor}-${detail}-${mural}-${neon}-${lamp}`
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, roomUniforms)
     shader.vertexShader = shader.vertexShader
@@ -95,7 +134,7 @@ export function bakedMaterial(map: THREE.Texture, survivor: Survivor, detail: bo
         ${grain}
         ${paint}
         ${tube}
-        diffuseColor.rgb = roomPower(diffuseColor.rgb) + gateLight(diffuseColor.rgb, vRoom, facing);`)
+        diffuseColor.rgb = roomPower(diffuseColor.rgb) + gateLight(diffuseColor.rgb, vRoom, facing)${lamp ? ' + lampLight(diffuseColor.rgb, vRoom, facing)' : ''};`)
   }
   return material
 }
@@ -106,6 +145,7 @@ export const floorShader = {
   uniforms: {
     color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
     uMap: { value: null }, uPower: { value: 1 }, uDetail: { value: null }, uGate: { value: 0 },
+    uTint: { value: new THREE.Vector4() }, uLamp: { value: 1 },
   },
   vertexShader: /* glsl */`
     uniform mat4 textureMatrix;
@@ -121,7 +161,7 @@ export const floorShader = {
     ${powerFunction('moon')}
     void main() {
       vec3 baked = texture2D(uMap, vec2(vUv.x, 1. - vUv.y)).rgb;
-      vec3 base = roomPower(baked) + gateLight(baked, vRoom, vec3(0., 1., 0.));
+      vec3 base = roomPower(baked) + gateLight(baked, vRoom, vec3(0., 1., 0.)) + lampLight(baked, vRoom, vec3(0., 1., 0.));
       float grain = texture2D(uDetail, vRoom.xz * 1.3).r;
       float patches = texture2D(uDetail, vRoom.xz * .11 + .37).r;
       base *= mix(1., grain * 2., .34);
@@ -213,13 +253,15 @@ export function outsideMaterial() {
       }
       void main() {
         vec3 ray = normalize(vRoom - cameraPosition);
-        float haze = smoothstep(.0, .75, length(ray.xy * vec2(.8, 1.)));
-        vec3 c = mix(vec3(.30, .92, .34), vec3(.015, .26, .07), haze);
+        // Fixed to the opening, not to the eyes: a gradient that follows the view looks like a stain
+        float haze = smoothstep(.35, 1.9, length(vRoom.xy - vec2(0., 1.31)));
+        // #00FF41 falling towards #008F11, always under the bloom threshold: glare would wash the letters out
+        vec3 c = mix(vec3(.0, .90, .047), vec3(.0, .275, .0056), haze * .8);
         for (int i = 5; i >= 0; i--) {
           float layer = float(i);
           float depth = .22 + layer * .55 + layer * layer * .24;
           vec3 p = cameraPosition + ray * (4.5 + depth - cameraPosition.z) / max(ray.z, .001);
-          c = mix(c, vec3(.002, .012, .004), rain(p.xy, layer) * exp(-layer * .3));
+          c = mix(c, vec3(.0, .004, .001), min(1., rain(p.xy, layer) * 1.35) * exp(-layer * .26));
         }
         gl_FragColor = vec4(c, 1.);
         #include <colorspace_fragment>

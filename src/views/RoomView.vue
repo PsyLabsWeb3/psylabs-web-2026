@@ -18,6 +18,7 @@ const paint = ref<'off' | 'on' | 'done'>('off')
 const panel = ref(false)
 const music = ref<MusicState>('off')
 const noSignal = ref(false)
+const muted = ref(false)
 const player = ref<HTMLIFrameElement | null>(null)
 // Loaded the first time someone turns the sound system on
 const playerUrl = ref('')
@@ -97,6 +98,10 @@ function closePanel() {
   void nextTick(() => interactionButton.value?.focus())
 }
 function closeScreen() { engine?.closeComputer() }
+function toggleMute() {
+  if (!engine) return
+  muted.value = engine.sounds.muted = !engine.sounds.muted
+}
 function putCanDown() { engine?.putCanDown() }
 function reset() {
   panel.value = false
@@ -177,6 +182,7 @@ onMounted(async () => {
       lock: value => { locked.value = value },
       error: message => { error.value = message },
     })
+    muted.value = engine.sounds.muted
     await engine.load()
     if (disposed) return
     loading.value = false
@@ -229,6 +235,7 @@ onBeforeUnmount(() => {
         <p>{{ locked ? 'WASD to walk. Shift to run. E to interact. Esc to free the mouse.' : 'Click to look around. WASD to walk. Shift to run. E to interact.' }}</p>
         <div>
           <button v-if="music !== 'off'" @click="musicOff">Turn music off</button>
+          <button :aria-pressed="muted" @click="toggleMute">{{ muted ? 'Sounds off' : 'Sounds on' }}</button>
           <button @click="reset">Back to entrance</button>
           <a href="/desktop">Desktop</a>
           <button @click="showCredits">Credits</button>
@@ -263,7 +270,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.lab-room { position:fixed; inset:0; overflow:hidden; background:#0b0b16; color:#f3f2ee; font-family:var(--font-body); }
+.lab-room { position:fixed; inset:0; overflow:hidden; background:#0b0b16; color:#f3f2ee; font-family:var(--font-body); user-select:none; -webkit-user-select:none; }
 .room-viewport { position:absolute; inset:0; touch-action:none; }
 .room-viewport :deep(canvas) { display:block; width:100%; height:100%; outline:none; }
 .room-vignette { position:absolute; inset:0; pointer-events:none; box-shadow:inset 0 0 20vw #05050c88; }
@@ -326,7 +333,7 @@ onBeforeUnmount(() => {
 button:focus-visible,a:focus-visible { outline:2px solid var(--color-psy-yellow); outline-offset:4px; }
 @media(max-width:767px) {
  .room-overlay { padding:28px; }
- .room-footer { left:20px;right:20px;bottom:18px;align-items:end; }.room-footer p { display:none; }.room-footer>div { gap:12px; }.room-footer button,.room-footer a { font-size:12px; }
+ .room-footer { left:20px;right:20px;bottom:18px;align-items:end; }.room-footer p { display:none; }.room-footer>div { flex-wrap:wrap;gap:0 14px; }.room-footer button,.room-footer a { white-space:nowrap; }.room-footer button,.room-footer a { font-size:12px; }
  .paint-hint { top:20px;left:20px;right:20px;flex-direction:column;gap:6px; }.paint-hint button { margin-left:0;color:var(--color-psy-yellow); }
  .interaction-prompt { right:20px;bottom:78px;left:auto;transform:none;padding:14px 4px; }
  .discovery-card { padding:32px 26px; }.discovery-card h2 { font-size:25px; }

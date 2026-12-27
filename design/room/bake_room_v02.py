@@ -174,15 +174,16 @@ def manifest():
     bpy.ops.wm.open_mainfile(filepath=OUT+'prepared.blend'); s=bpy.data.objects['screen']; vs=[v.co for v in s.data.vertices]
     lo=[min(v[i] for v in vs) for i in range(3)]; hi=[max(v[i] for v in vs) for i in range(3)]; n=sum((p.normal*p.area for p in s.data.polygons),Vector()).normalized()
     c=lambda name,x0,x1,z0,z1:dict(name=name,minX=x0,maxX=x1,minZ=z0,maxZ=z1)
-    i=lambda id,label,pos,size,radius=3.8,**k:dict(id=id,label=label,position=pos,size=size,radius=radius,**k)
-    locker=lambda n,z,label,**k:i(f'locker-{n}',label,[4.16,1.08,z],[.62,2.0,.70],3.8,**k)
-    data=dict(version=2,bounds=c('room',-4.2,4.2,-4.2,4.15),spawn=[0,1.64,3.4],
-        colliders=[c('desk',-.95,.95,-4.5,-3.52),c('stool',.42,.82,-3.18,-2.78),c('rack',-4.5,-3.2,-4.5,-3.42),c('sound',-4.5,-3.6,-1.95,-.15),c('lockers',3.88,4.5,-2.18,-.02),c('pipes',4.0,4.5,-4.5,-4.2),c('cans',3.98,4.5,1.90,2.78)],
+    i=lambda id,label,pos,size,**k:dict(id=id,label=label,position=pos,size=size,**k)
+    locker=lambda n,z,label,**k:i(f'locker-{n}',label,[4.16,1.08,z],[.62,2.0,.70],**k); grip=lambda f:[f*.601,1.02,.060]  # In the space of its door
+    data=dict(version=2,reach=3.8,bounds=c('room',-4.2,4.2,-4.2,4.15),spawn=[0,1.64,3.4],
+        colliders=[c('desk',-.95,.95,-4.5,-3.52),c('stool',.42,.82,-3.18,-2.78),c('rack',-4.5,-3.2,-4.5,-3.42),c('sound',-4.5,-3.6,-1.95,-.15),c('lockers',3.88,4.5,-2.18,-.02),c('pipes',4.0,4.5,-4.5,-4.2),c('cans',3.98,4.5,1.90,2.78),c('bar',-4.5,-4.02,1.98,2.86)],
         screen=dict(position=[round((lo[0]+hi[0])/2,4),round((lo[2]+hi[2])/2,4),round(-(lo[1]+hi[1])/2+.012,4)],width=round(hi[0]-lo[0],4),height=round(hi[2]-lo[2],4),tilt=round(-math.atan2(n.z,-n.y),4)),
-        lockers=[dict(id='locker-0',node='door-0',angle=0,door=None),dict(id='locker-1',node='door-1',angle=ANGLE[1],door=c('door-1',3.2,3.9,-1.70,-1.42)),dict(id='locker-2',node='door-2',angle=ANGLE[2],door=c('door-2',3.2,3.9,-.07,.24))],
+        lockers=[dict(id='locker-0',node='door-0',angle=0,handle=grip(1),door=None),dict(id='locker-1',node='door-1',angle=ANGLE[1],handle=grip(1),door=c('door-1',3.2,3.9,-1.70,-1.42)),dict(id='locker-2',node='door-2',angle=ANGLE[2],handle=grip(-1),door=c('door-2',3.2,3.9,-.07,.24))],
         lockerFront=dict(x=2.85,minZ=-2.0,maxZ=.5),
-        interactions=[i('computer','Turn on',[-.02,1.22,-4.0],[.9,1.0,.9]),i('music','Turn on',[-4.02,.9,-1.05],[.86,1.75,1.85],openLabel='Turn off'),
-            locker(0,-1.812,'Locked'),locker(1,-1.10,'Open locker',openLabel='Close locker'),locker(2,-.388,'Open locker',openLabel='Close locker'),i('gate','Open',[0,1.32,4.47],[2.95,2.64,.24],openLabel='Close'),i('cans','Paint',[4.25,1.1,2.3],[.5,2.2,1.3],openLabel='Clean the wall')])
+        interactions=[i('computer','Turn on',[-.02,1.22,-4.0],[.9,1.0,.9],touch=[.10,.828,-3.72],tilt=.42),i('music','Turn on',[-4.02,.9,-1.05],[.86,1.75,1.85],touch=[-3.725,1.24,-1.25],tilt=.10,openLabel='Turn off'),
+            locker(0,-1.812,'Locked'),locker(1,-1.10,'Open locker',openLabel='Close locker'),locker(2,-.388,'Open locker',openLabel='Close locker'),i('gate','Open',[0,1.32,4.47],[2.95,2.64,.24],openLabel='Close'),i('cans','Paint',[4.25,1.1,2.3],[.5,2.2,1.3],openLabel='Clean the wall'),
+            i('bottle','Drink',[-4.25,1.0,2.42],[.5,1.1,.95],openLabel='Empty'),i('rack','Overclock',[-3.72,1.1,-4.0],[1.0,2.2,.86],openLabel='Cool down')])
     json.dump(data,open(PUB+'psy-room-v02.json','w'),indent=2); print(data['screen'])
 
 if MODE=='prepare': prepare()

@@ -9,19 +9,28 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 // Explicit URLs: Vite's dependency cache breaks the loader's own relative paths
 import dracoWrapper from 'three/examples/jsm/libs/draco/gltf/draco_wasm_wrapper.js?url'
 import dracoWasm from 'three/examples/jsm/libs/draco/gltf/draco_decoder.wasm?url'
+import { Bar } from './Bar'
+import { Hand, type Gesture, type HandPose } from './Hand'
 import { Mural } from './Mural'
+import { Rack } from './Rack'
+import { RoomSounds, type Playing, type SoundName } from './RoomSounds'
 import { bakedMaterial, detailTexture, floorShader, outsideMaterial, roomUniforms, screenMaterial, skyMaterial, type Survivor } from './shaders'
+import { Faces, Trip, TripPass } from './Trip'
 
-export type InteractionId = 'computer' | 'music' | 'locker-0' | 'locker-1' | 'locker-2' | 'gate' | 'cans'
+export type InteractionId = 'computer' | 'music' | 'locker-0' | 'locker-1' | 'locker-2' | 'gate' | 'cans' | 'bottle' | 'rack'
 type Vector3Tuple = [number, number, number]
 interface Obstacle { minX: number; maxX: number; minZ: number; maxZ: number }
 interface Interaction {
-  id: InteractionId; label: string; openLabel?: string; position: Vector3Tuple; size: Vector3Tuple; radius: number
+  id: InteractionId; label: string; openLabel?: string; position: Vector3Tuple; size: Vector3Tuple
+  /** What the finger presses. */
+  touch?: Vector3Tuple; tilt?: number
 }
 interface RoomManifest {
+  /** Metres from which a station can be used: the visitor walks up to it. */
+  reach: number
   spawn: Vector3Tuple; bounds: Obstacle; colliders: Obstacle[]
   screen: { position: Vector3Tuple; width: number; height: number; tilt: number }
-  lockers: { id: InteractionId; node: string; angle: number; door: Obstacle | null }[]
+  lockers: { id: InteractionId; node: string; angle: number; handle: Vector3Tuple; door: Obstacle | null }[]
   lockerFront: { x: number; minZ: number; maxZ: number }
   interactions: Interaction[]
 }
@@ -35,7 +44,7 @@ interface Callbacks {
   error: (message: string) => void
 }
 export type MusicState = 'off' | 'tuning' | 'on'
-type Mode = 'idle' | 'explore' | 'approach' | 'screen' | 'paint' | 'paused'
+type Mode = 'idle' | 'explore' | 'reach' | 'approach' | 'screen' | 'paint' | 'paused'
 interface Journey {
   from: THREE.Vector3; to: THREE.Vector3
   fromRotation: THREE.Quaternion; toRotation: THREE.Quaternion
@@ -44,8 +53,8 @@ interface Journey {
 }
 
 interface Locker {
-  id: InteractionId; pivot: THREE.Object3D; angle: number; door: Obstacle | null
-  open: boolean; amount: number; rattle: number
+  id: InteractionId; pivot: THREE.Object3D; angle: number; handle: THREE.Vector3; door: Obstacle | null
+  open: boolean; amount: number; speed: number; rattle: number
 }
 
 /** Baked atlases whose bright pixels or moonlight survive the power cut. */
@@ -72,6 +81,8 @@ const powerDown: [number, number][] = [[0, 1], [.2, .3], [.55, .8], [.85, .7], [
 const powerUp: [number, number][] = [[0, 0], [.4, .35], [.75, .25], [1.9, 1]]
 const GATE_TRAVEL = 2.42
 const GATE_SECONDS = 2.6
+const LAUGHS: SoundName[] = ['laugh-1', 'laugh-2', 'laugh-3']
+const GATE = new THREE.Vector3(0, 1.7, 4.4)
 
 /** Visible casing around the Macintosh glass when the computer is open, in metres. */
 const CASING = .037
@@ -109,6 +120,23 @@ export class RoomEngine {
   private fit = 0
   private opening = false
   private mural: Mural | null = null
+  private hand = new Hand(this.scene)
+  readonly sounds = new RoomSounds()
+  private bar: Bar | null = null
+  private rack: Rack | null = null
+  private faces: Faces | null = null
+  private trip = new Trip()
+  private tripPass = new TripPass()
+  private rolling: Playing | null = null
+  private hiss: Playing | null = null
+  private currentOpen = false
+  private laughs: { at: number; name: SoundName }[] = []
+  private laughing: Playing | null = null
+  private tuning: Playing | null = null
+  private booting: Playing | null = null
+  private lookAt: (() => THREE.Vector3) | null = null
+  private approach: { from: THREE.Vector2; to: THREE.Vector2; time: number; duration: number; arrive: (() => void) | null } | null = null
+  private footfalls = 0
   private painting = false
   private spraying: { x: number; y: number; at: number; still: boolean } | null = null
   private sway = new THREE.Vector2()
@@ -170,13 +198,10 @@ export class RoomEngine {
     roomUniforms.uNeon.value = 1
     roomUniforms.uTime.value = 0
     roomUniforms.uFace.value = 1
+    roomUniforms.uTint.value.set(1, 1, 1, 0)
+    roomUniforms.uLamp.value = 1
     this.renderer.localClippingEnabled = true
-    if (!this.lite) {
-      this.composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }))
-      this.composer.addPass(new RenderPass(this.scene, this.camera))
-      this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), .22, .55, .8))
-      this.composer.addPass(new OutputPass())
-    }
+    if (!this.lite) this.composer = this.makeComposer()
     this.camera.rotation.order = 'YXZ'
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(host)
@@ -185,22 +210,34 @@ export class RoomEngine {
     this.resize()
   }
 
+  /** Phones draw straight to the screen and only need this while the bottle takes effect. */
+  private makeComposer() {
+    const composer = new EffectComposer(this.renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }))
+    composer.addPass(new RenderPass(this.scene, this.camera))
+    if (!this.lite) composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), .22, .55, .8))
+    composer.addPass(this.tripPass)
+    composer.addPass(new OutputPass())
+    return composer
+  }
+
   async load() {
     const response = await fetch('/models/psy-room-v02.json', { signal: this.abort.signal })
     if (!response.ok) throw new Error('The room could not be loaded.')
     this.manifest = await response.json() as RoomManifest
     const draco = new DRACOLoader().setDecoderPath({ js: dracoWrapper, wasm: dracoWasm })
     const file = this.lite ? '/models/psy-room-v02-lite.glb' : '/models/psy-room-v02.glb'
-    const [gltf, symbol, logo] = await Promise.all([
+    const [gltf, props, symbol, logo] = await Promise.all([
       new GLTFLoader().setDRACOLoader(draco).loadAsync(file, event => {
         this.callbacks.progress(event.total ? Math.round(event.loaded / event.total * 95) : 50)
       }),
+      new GLTFLoader().setDRACOLoader(draco).loadAsync('/models/psy-props.glb'),
       new THREE.TextureLoader().loadAsync('/brand/psy-symbol-violet.png'),
       new THREE.TextureLoader().loadAsync('/brand/psy-imagotipo-violet.webp'),
     ])
     if (this.disposed) {
       draco.dispose()
       this.disposeObject(gltf.scene)
+      this.disposeObject(props.scene)
       return
     }
     symbol.colorSpace = THREE.SRGBColorSpace
@@ -211,6 +248,10 @@ export class RoomEngine {
     this.scene.add(this.camera)
     this.build(gltf.scene, symbol)
     this.scene.add(gltf.scene)
+    this.addProps(props.scene)
+    this.bar = new Bar(this.scene, this.sounds, () => this.startTrip())
+    this.rack = new Rack(this.scene, symbol, this.sounds)
+    this.faces = new Faces(this.scene, symbol)
     for (const interaction of this.manifest.interactions) {
       const proxy = new THREE.Mesh(
         new THREE.BoxGeometry(...interaction.size),
@@ -226,11 +267,19 @@ export class RoomEngine {
     this.poseCamera(0)
     this.callbacks.progress(100)
     this.animation = requestAnimationFrame(this.tick)
-    // Not needed to enter: the hand arrives after the room
-    new GLTFLoader().setDRACOLoader(draco).loadAsync('/models/psy-hand.glb')
-      .then(hand => { if (this.disposed) this.disposeObject(hand.scene); else this.mural?.setHand(hand.scene) })
-      .catch(cause => console.warn('The spray can hand could not be loaded:', cause))
+    // Not needed to enter: hands and sounds arrive after the room
+    const loader = new GLTFLoader().setDRACOLoader(draco)
+    const hands: [string, (model: THREE.Object3D) => void][] = [
+      ['psy-hand', model => this.mural?.setHand(model)],
+      ['psy-hand-press', model => this.hand.add('press', model)],
+      ['psy-hand-grab', model => this.hand.add('grab', model)],
+      ['psy-hand-bottle', model => this.bar?.setHand(model)],
+    ]
+    void Promise.all(hands.map(([name, use]) => loader.loadAsync(`/models/${name}.glb`)
+      .then(({ scene }) => { if (this.disposed) this.disposeObject(scene); else use(scene) })
+      .catch(cause => console.warn(`The hand "${name}" could not be loaded:`, cause))))
       .finally(() => draco.dispose())
+    void this.sounds.load()
   }
 
   /** Swap the exported materials for unlit ones and collect the moving parts. */
@@ -278,9 +327,9 @@ export class RoomEngine {
     sky.position.set(3.15, 2.55, -4.71)
     root.add(sky)
     this.addDisplay(this.bars.flatMap(({ node }) => node.name.startsWith('eq-2-') ? [node] : []))
-    this.lockers = this.manifest!.lockers.flatMap(({ id, node, angle, door }) => {
+    this.lockers = this.manifest!.lockers.flatMap(({ id, node, angle, handle, door }) => {
       const pivot = root.getObjectByName(node)
-      return pivot ? [{ id, pivot, angle, door, open: false, amount: 0, rattle: 0 }] : []
+      return pivot ? [{ id, pivot, angle, handle: new THREE.Vector3(...handle), door, open: false, amount: 0, speed: 0, rattle: 0 }] : []
     })
     const music = this.manifest!.interactions.find(item => item.id === 'music')
     if (music) this.musicPosition.fromArray(music.position)
@@ -328,6 +377,40 @@ export class RoomEngine {
     outside.visible = false
     mesh.parent!.add(curtain, outside)
     this.gate = { slats: curtain, outside, time: (outside.material as THREE.ShaderMaterial).uniforms.uTime as THREE.IUniform<number>, open: false, amount: 0 }
+  }
+
+  /** Bar table, handle of the shutter, and the shadows they add to a room that was baked without them. */
+  private addProps(root: THREE.Object3D) {
+    const meshes: THREE.Mesh[] = []
+    root.traverse(object => { if (object instanceof THREE.Mesh) meshes.push(object) })
+    let material: THREE.MeshBasicMaterial | null = null
+    for (const mesh of meshes) {
+      const source = mesh.material as THREE.MeshStandardMaterial
+      const map = source.map!
+      map.anisotropy = 4
+      if (mesh.name.startsWith('shadow')) {
+        mesh.material = new THREE.MeshBasicMaterial({ map, toneMapped: false, transparent: true, depthWrite: false, blending: THREE.MultiplyBlending, premultipliedAlpha: true })
+        mesh.renderOrder = -1
+      } else {
+        // Baked with the lamp on
+        material ??= bakedMaterial(map, 'none', false, { lamp: false })
+        mesh.material = material
+      }
+      if (mesh.name === 'handle' && this.gate) {
+        mesh.material = bakedMaterial(map, 'none', false)
+        ;(mesh.material as THREE.MeshBasicMaterial).clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, -1, 0), 2.72)]
+        this.gate.slats.add(mesh)
+      } else this.scene.add(mesh)
+      source.dispose()
+    }
+  }
+
+  private startTrip() {
+    this.trip.start()
+    // The faces tease quietly, one at a time and each time in another order
+    const names = THREE.MathUtils.randInt(0, 2)
+    this.laughs = [2.3, 4.6, 6.7].map((at, i) => ({ at: at + Math.random() * .5, name: LAUGHS[(names + i) % 3]! }))
+    if (!this.composer) { this.composer = this.makeComposer(); this.resize() }
   }
 
   /** Remember the resting shape of the Macintosh, leaving out keyboard, mouse and cable. */
@@ -407,6 +490,8 @@ export class RoomEngine {
     material.uniforms.uPower = roomUniforms.uPower
     material.uniforms.uDetail = roomUniforms.uDetail
     material.uniforms.uGate = roomUniforms.uGate
+    material.uniforms.uTint = roomUniforms.uTint
+    material.uniforms.uLamp = roomUniforms.uLamp
     floor.rotation.x = -Math.PI / 2
     this.scene.add(floor)
     this.floor = floor
@@ -419,6 +504,12 @@ export class RoomEngine {
   }
 
   setMusic(state: MusicState, title = '') {
+    if (state !== this.music) {
+      const at = this.musicPosition
+      if (state === 'tuning' || state === 'off') this.sounds.play('switch', { at, gain: .8 })
+      if (state === 'tuning') this.tuning = this.sounds.play('tuning', { at, gain: .55, delay: .12 })
+      else { this.tuning?.stop(state === 'on' ? .9 : .12); this.tuning = null }
+    }
     this.music = state
     this.playing = state === 'on'
     if (this.display) {
@@ -487,12 +578,22 @@ export class RoomEngine {
   toggleLocker(id: InteractionId) {
     const locker = this.lockers.find(item => item.id === id)
     if (!locker) return
-    if (!locker.angle) { locker.rattle = 1; return }
+    const at = this.handle(locker)
+    if (!locker.angle) {
+      locker.rattle = 1
+      this.sounds.play('locker-locked', { at, gain: .8 })
+      return
+    }
     locker.open = !locker.open
+    if (locker.open) this.sounds.play('locker-open', { at, gain: .8 })
     const front = this.manifest!.lockerFront
     const { x, z } = this.body
     // Make room for the swinging door instead of passing it through the visitor.
-    if (locker.open && x > front.x && z > front.minZ && z < front.maxZ) this.stepBack = front.x
+    if (locker.open && x > front.x && z > front.minZ && z < front.maxZ) {
+      this.stepBack = front.x
+      this.sounds.step(true, .1, .12)
+      this.sounds.step(false, 0, .46)
+    }
     this.current = null
   }
 
@@ -521,6 +622,7 @@ export class RoomEngine {
 
   pause() {
     this.halt()
+    if (this.mode === 'reach') { this.hand.hide(); this.bar?.cancel(); this.lookAt = this.approach = null; this.mode = 'explore' }
     if (this.mode === 'explore') this.mode = 'paused'
     this.unlock()
   }
@@ -532,6 +634,10 @@ export class RoomEngine {
     this.journey = null
     this.hideScreen()
     this.stopPainting()
+    this.hand.hide()
+    this.bar?.cancel()
+    this.trip.stop()
+    this.lookAt = this.approach = null
     this.stretch(0)
     this.halt()
     this.body.fromArray(this.manifest.spawn)
@@ -543,11 +649,140 @@ export class RoomEngine {
   }
 
   interact() {
-    if (this.mode === 'explore' && this.current) this.callbacks.interact(this.current.id)
+    if (this.mode !== 'explore' || !this.current) return
+    const { id, touch, tilt = 0 } = this.current
+    const act = () => this.callbacks.interact(id)
+    const locker = this.lockers.find(item => item.id === id)
+    if (locker) {
+      // The eyes go to the handle first, then to what is inside
+      const inside = new THREE.Vector3(...this.current.position).setY(1.45)
+      this.reachFor('grab', () => { this.lookAt = () => inside; act() }, {
+        contact: () => this.handle(locker),
+        turn: () => locker.pivot.rotation.y * .55,
+        tilt: .12,
+        // Let go once the door swings on its own; a locked one is shaken first
+        release: seconds => !locker.angle ? seconds > .62 : locker.open ? locker.amount > .52 : locker.amount < .42,
+      })
+    } else if (touch) {
+      const point = new THREE.Vector3(...touch)
+      const computer = id === 'computer'
+      this.reachFor('press', () => {
+        if (computer) this.sounds.play('key', { at: point, gain: .9 })
+        else act()
+      }, { contact: () => point.clone(), tilt, release: seconds => seconds > .2, after: computer ? act : undefined })
+    } else if (id === 'gate') {
+      // Lifted by its handle, pulled down by its lower edge; it finishes on its own
+      const gate = this.gate!
+      const lift = !gate.open
+      const side = THREE.MathUtils.clamp(this.body.x, -1, 1)
+      const point = new THREE.Vector3()
+      this.reachFor('grab', act, {
+        contact: () => lift ? point.set(.03, .91 + gate.slats.position.y, 4.386) : point.set(side, .02 + gate.slats.position.y, 4.44),
+        // The forearm always comes from the shoulder, below the eyes
+        tilt: () => -.45 - Math.atan2(point.y - 1.38, Math.abs(point.z - this.body.z)),
+        roll: Math.PI / 2,
+        release: () => lift ? gate.slats.position.y > .86 : gate.slats.position.y < 1.25,
+      }, lift ? .74 : .52)
+    } else if (id === 'bottle') {
+      const { bar } = this
+      if (!bar || bar.isEmpty) return
+      this.reachFor(null, () => { if (this.reduced.matches) bar.drinkNow(); else bar.start(this.camera.position) }, {
+        contact: () => bar.bottle.clone().setY(bar.bottle.y + bar.tilt * .95), tilt: 0, release: () => true,
+      }, .56)
+    } else if (id === 'rack') {
+      const { rack } = this
+      if (!rack) return
+      this.reachFor('press', () => rack.next(this.reduced.matches), { contact: () => rack.button.clone(), tilt: .1, release: seconds => seconds > .2 })
+    } else act() // The spray cans already bring their own hand and camera
+  }
+
+  /** Walk up to the object while looking at it, then let the hand do it. The action happens on contact. */
+  private reachFor(pose: HandPose | null, act: () => void, gesture: Omit<Gesture, 'pose' | 'act'>, distance = .6) {
+    const station = this.current!
+    if (this.reduced.matches) {
+      act()
+      gesture.after?.()
+      return
+    }
+    this.mode = 'reach'
+    this.velocity.set(0, 0)
+    this.current = null
+    this.callbacks.target(null)
+    this.lookAt = gesture.contact
+    const from = new THREE.Vector2(this.body.x, this.body.z)
+    const to = this.standBy(station, gesture.contact(), distance)
+    this.approach = {
+      from, to, time: 0, duration: .3 + from.distanceTo(to) / 2.9,
+      arrive: () => {
+        if (pose && this.hand.has(pose)) this.hand.start({ ...gesture, pose, act })
+        else { act(); gesture.after?.() }
+      },
+    }
+  }
+
+  /** Free spot in front of a station, on the visitor's side when possible. */
+  private standBy({ position }: Interaction, contact: THREE.Vector3, distance: number) {
+    // Every station has its back to the nearest wall
+    const facing = Math.abs(position[0]) > Math.abs(position[2])
+      ? Math.atan2(0, -Math.sign(position[0]))
+      : Math.atan2(-Math.sign(position[2]), 0)
+    const side = Math.atan2(this.body.z - contact.z, this.body.x - contact.x) - facing
+    const angle = THREE.MathUtils.clamp(Math.atan2(Math.sin(side), Math.cos(side)), -.45, .45)
+    for (let far = distance; far < distance + .7; far += .05) for (const turn of [angle, 0, -angle]) {
+      const x = contact.x + Math.cos(facing + turn) * far, z = contact.z + Math.sin(facing + turn) * far
+      if (!this.blocked(x, z)) return new THREE.Vector2(x, z)
+    }
+    return new THREE.Vector2(this.body.x, this.body.z)
+  }
+
+  private animateReach(time: number, dt: number) {
+    const { approach, body } = this
+    if (approach) {
+      approach.time += dt
+      const t = Math.min(approach.time / approach.duration, 1)
+      const { x, z } = body
+      const at = approach.from.clone().lerp(approach.to, t * t * (3 - 2 * t))
+      body.x = at.x
+      body.z = at.y
+      const walked = Math.hypot(body.x - x, body.z - z)
+      this.stride(walked, dt ? walked / dt : 0, dt)
+      // The arm starts to rise on the last step
+      if (approach.arrive && t > .84) {
+        const { arrive } = approach
+        approach.arrive = null
+        arrive()
+      }
+      if (t === 1) this.approach = null
+    } else this.stride(0, 0, dt)
+
+    const contact = this.lookAt?.()
+    if (contact) {
+      // Turn only as much as needed to have it in view
+      const away = new THREE.Vector2(body.x - contact.x, body.z - contact.z)
+      const yaw = Math.atan2(away.x, away.y)
+      const off = Math.atan2(Math.sin(this.yaw - yaw), Math.cos(this.yaw - yaw))
+      const pitch = Math.atan2(contact.y - EYE, away.length())
+      this.yaw = THREE.MathUtils.damp(this.yaw, this.yaw - off + THREE.MathUtils.clamp(off, -.16, .16), 6, dt)
+      this.pitch = THREE.MathUtils.damp(this.pitch, THREE.MathUtils.clamp(this.pitch, pitch - .05, pitch + .24), 6, dt)
+    }
+    this.poseCamera(time)
+    if (!this.approach && !this.hand.active && !this.bar?.active && this.mode === 'reach') {
+      this.lookAt = null
+      this.aim.yaw = this.yaw
+      this.aim.pitch = this.pitch
+      this.mode = 'explore'
+    }
+  }
+
+  private handle(locker: Locker) {
+    locker.pivot.updateWorldMatrix(true, false)
+    return locker.pivot.localToWorld(locker.handle.clone())
   }
 
   openComputer() {
     if (!this.manifest || this.mode === 'approach' || this.mode === 'screen') return
+    this.lookAt = this.approach = null
+    this.trip.stop()
     this.halt()
     this.unlock()
     this.current = null
@@ -571,6 +806,8 @@ export class RoomEngine {
     this.unlock()
     this.callbacks.target(null)
     this.painting = true
+    // In time with the hand, that shakes the can once it is in view
+    if (!this.reduced.matches) this.sounds.play('shake', { gain: .5, delay: 1.02 })
     this.callbacks.paint('on')
     const { to, rotation } = this.muralView()
     this.travel(to, rotation, 0, () => {
@@ -596,6 +833,8 @@ export class RoomEngine {
   private stopPainting() {
     if (!this.painting) return false
     this.painting = false
+    this.hiss?.stop(.08)
+    this.hiss = null
     this.spraying = null
     this.pressed = null
     this.journey = null
@@ -624,6 +863,8 @@ export class RoomEngine {
     // A short tap may still become "paint it all": wait before spraying
     const held = !!this.spraying && (!this.spraying.still || time - this.spraying.at > 260)
     if (this.mural.update(time, dt, aim, held, this.camera, still)) this.callbacks.paint('done')
+    if (this.mural.spraying && !this.hiss) this.hiss = this.sounds.play('spray', { gain: .42, loop: true, pan: .12 })
+    else if (!this.mural.spraying && this.hiss) { this.hiss.stop(.1); this.hiss = null }
   }
 
   /** Camera pose where the stretched casing frames the whole window. */
@@ -637,6 +878,7 @@ export class RoomEngine {
 
   closeComputer() {
     if (!this.opening) return
+    if (this.mode === 'screen') this.sounds.play('screen-off', { gain: .7 })
     this.opening = false
     this.journey = null
     this.hideScreen()
@@ -699,6 +941,7 @@ export class RoomEngine {
     const duration = first ? 2800 : 1500
     this.page.style.setProperty('--boot', `${duration}ms`)
     this.page.classList.add('is-on', 'is-booting')
+    this.booting = this.sounds.play('boot', { gain: .6 })
     const started = performance.now()
     const finish = () => {
       if (!this.pageLoaded && performance.now() - started < 10000) {
@@ -706,6 +949,7 @@ export class RoomEngine {
         return
       }
       this.page?.classList.replace('is-booting', 'is-ready')
+      this.booting?.stop(.6)
       this.frame?.focus({ preventScroll: true })
     }
     this.bootTimer = setTimeout(finish, duration)
@@ -713,6 +957,8 @@ export class RoomEngine {
 
   private hideScreen() {
     clearTimeout(this.bootTimer)
+    this.booting?.stop()
+    this.booting = null
     this.opening = false
     if (!this.page) return
     this.page.style.visibility = 'hidden'
@@ -771,7 +1017,7 @@ export class RoomEngine {
     const options = { signal: this.abort.signal }
     const canvas = this.renderer.domElement
     window.addEventListener('keydown', event => {
-      if (this.mode !== 'explore') return
+      if (this.mode !== 'explore' && this.mode !== 'reach') return
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) {
         event.preventDefault()
         this.keys.add(event.code)
@@ -922,14 +1168,26 @@ export class RoomEngine {
     const walked = Math.hypot(body.x - from.x, body.z - from.z)
     const pace = dt ? walked / dt : 0
     const { gait } = this
-    gait.phase += walked / STEP * Math.PI
-    gait.amount = THREE.MathUtils.damp(gait.amount, Math.min(pace / WALK, 1.45), 7, dt)
+    this.stride(walked, pace, dt)
     gait.lean = THREE.MathUtils.damp(gait.lean, cos * velocity.x - sin * velocity.y, 6, dt)
     gait.rush = THREE.MathUtils.damp(gait.rush, THREE.MathUtils.clamp((pace - WALK) / (RUN - WALK), 0, 1), 5, dt)
     const follow = this.locked ? 34 : 15
     this.yaw = THREE.MathUtils.damp(this.yaw, this.aim.yaw, follow, dt)
     this.pitch = THREE.MathUtils.damp(this.pitch, this.aim.pitch, follow, dt)
     this.poseCamera(time)
+  }
+
+  /** Swing of the walk and its footsteps, from the distance really covered. */
+  private stride(walked: number, pace: number, dt: number) {
+    const { gait } = this
+    gait.phase += walked / STEP * Math.PI
+    // The foot lands where the camera is at its lowest
+    const footfalls = Math.floor(gait.phase / Math.PI + .5)
+    if (footfalls !== this.footfalls) {
+      this.footfalls = footfalls
+      this.sounds.step(footfalls % 2 === 0, THREE.MathUtils.clamp((pace - 1.2) / (RUN - 1.2), 0, 1))
+    }
+    gait.amount = THREE.MathUtils.damp(gait.amount, Math.min(pace / WALK, 1.45), 7, dt)
   }
 
   /** Put the eyes on the body: footsteps, a slight lean, breathing, and a wider view when running. */
@@ -955,10 +1213,11 @@ export class RoomEngine {
     const first = this.raycaster.intersectObjects(this.rayObjects, false)[0]
     const id = first?.object.userData.interaction as InteractionId | undefined
     const found = this.manifest.interactions.find(item => item.id === id)
-    const target = found && first && first.distance <= found.radius ? found : null
-    if (this.current?.id !== target?.id) {
+    const target = found && first && first.distance <= this.manifest.reach ? found : null
+    const open = !!(target?.id === 'music' ? this.music !== 'off' : target?.id === 'gate' ? this.gate?.open : target?.id === 'cans' ? this.mural?.complete : target?.id === 'bottle' ? this.bar?.isEmpty : target?.id === 'rack' ? this.rack?.last : this.lockers.find(locker => locker.id === target?.id)?.open)
+    if (this.current?.id !== target?.id || open !== this.currentOpen) {
       this.current = target
-      const open = target?.id === 'music' ? this.music !== 'off' : target?.id === 'gate' ? this.gate?.open : target?.id === 'cans' ? this.mural?.complete : this.lockers.find(locker => locker.id === target?.id)?.open
+      this.currentOpen = open
       this.callbacks.target(target && open && target.openLabel ? { ...target, label: target.openLabel } : target)
       this.renderer.domElement.style.cursor = target ? 'pointer' : 'grab'
     }
@@ -1008,6 +1267,10 @@ export class RoomEngine {
     this.gate.open = !this.gate.open
     if (this.gate.open) this.playPower(this.reduced.matches ? [[0, 1], [1.6, 0]] : powerDown)
     this.current = null // Refresh its label
+    // The recording lasts as long as the whole way
+    const { open, amount } = this.gate
+    this.rolling?.stop(.08)
+    this.rolling = this.reduced.matches ? null : this.sounds.play('gate', { at: GATE, gain: .85, rate: open ? 1 : .94, from: (open ? amount : 1 - amount) * GATE_SECONDS })
   }
 
   private animateGate(time: number, dt: number) {
@@ -1020,6 +1283,11 @@ export class RoomEngine {
       gate.amount = THREE.MathUtils.clamp(gate.amount + Math.sign(target - gate.amount) * step, 0, 1)
       // The light returns once the shutter touches the floor
       if (gate.amount === 0) this.playPower(still ? [[0, 0], [1.6, 1]] : powerUp)
+      if (gate.amount === target) {
+        this.sounds.play('gate-slam', target ? { at: GATE, gain: .3, rate: 1.3 } : { at: GATE, gain: .95 })
+        this.rolling?.stop(.12)
+        this.rolling = null
+      }
       const eased = THREE.MathUtils.smoothstep(gate.amount, 0, 1)
       const moving = gate.amount > 0 && gate.amount < 1 && !still
       gate.slats.position.set(moving ? Math.sin(time * .09) * .0016 : 0, eased * GATE_TRAVEL, 0)
@@ -1032,7 +1300,20 @@ export class RoomEngine {
   private animateParts(time: number, dt: number) {
     const still = this.reduced.matches
     for (const locker of this.lockers) {
-      locker.amount = still ? Number(locker.open) : THREE.MathUtils.damp(locker.amount, Number(locker.open), 5.5, dt)
+      if (still) {
+        if (locker.amount && !locker.open) this.sounds.play('locker-close', { at: this.handle(locker), gain: .8 })
+        locker.amount = Number(locker.open)
+        locker.speed = 0
+      } else if (locker.open || locker.amount) {
+        // The door has weight: it starts slowly, and closing it ends in a slam against the frame
+        const goal = locker.open ? 1 : -.08
+        locker.speed += ((goal - locker.amount) * 30 - locker.speed * 10.5) * dt
+        locker.amount += locker.speed * dt
+        if (locker.amount <= 0 && !locker.open) {
+          if (locker.speed < -.05) this.sounds.play('locker-close', { at: this.handle(locker), gain: .85 })
+          locker.amount = locker.speed = 0
+        }
+      }
       locker.rattle = Math.max(0, locker.rattle - dt * 2.4)
       locker.pivot.rotation.y = locker.angle * locker.amount - (still ? 0 : Math.abs(Math.sin(locker.rattle * 16)) * .022 * locker.rattle)
     }
@@ -1045,7 +1326,7 @@ export class RoomEngine {
     if (this.record && this.playing && !still) this.record.rotation.y -= dt * 3.49 // 33 rpm
     if (this.stepBack !== null) {
       const position = this.body
-      position.x = still ? this.stepBack : THREE.MathUtils.damp(position.x, this.stepBack - .02, 9, dt)
+      position.x = still ? this.stepBack : THREE.MathUtils.damp(position.x, this.stepBack - .02, 5, dt)
       if (position.x <= this.stepBack) this.stepBack = null
     }
   }
@@ -1061,6 +1342,7 @@ export class RoomEngine {
     roomUniforms.uFace.value = THREE.MathUtils.clamp(roomUniforms.uFace.value + (this.opening ? -dt / .7 : dt / 1.2), 0, 1)
     this.animateParts(time, dt)
     if (this.mode === 'explore') { this.move(time, dt); this.detect() }
+    if (this.mode === 'reach') this.animateReach(time, dt)
     if (this.mode === 'paint') this.animatePaint(time, dt)
     if (this.journey) {
       const journey = this.journey
@@ -1073,10 +1355,29 @@ export class RoomEngine {
       this.camera.updateProjectionMatrix()
       if (t === 1) { this.journey = null; journey.done() }
     }
+    this.hand.update(dt, this.camera)
+    this.bar?.update(dt, this.camera)
+    this.rack?.update(dt)
+    this.trip.update(dt)
+    roomUniforms.uLamp.value = THREE.MathUtils.lerp(.6, 1, roomUniforms.uPower.value)
+    const { amount, time: seconds } = this.trip
+    this.tripPass.set(amount, seconds, dt, this.reduced.matches)
+    // The faces surface once the room is already moving
+    this.faces?.update(THREE.MathUtils.smoothstep(amount, .45, 1), seconds, this.camera, this.reduced.matches)
+    this.sounds.dream(amount)
+    if (this.trip.leaving) {
+      this.laughs = []
+      this.laughing?.stop(.3)
+      this.laughing = null
+    } else if (this.laughs[0] && seconds > this.laughs[0].at) {
+      const { name } = this.laughs.shift()!
+      this.laughing = this.sounds.play(name, { at: this.faces?.somewhere(this.camera), gain: .8, rate: THREE.MathUtils.randFloat(.95, 1.05) })
+    }
+    this.sounds.listen(this.camera)
     // Nothing moves behind the open computer: keep the last picture and leave the GPU to the page
-    this.idleFrames = this.mode === 'screen' && !this.power ? this.idleFrames + 1 : 0
+    this.idleFrames = this.mode === 'screen' && !this.power && !amount ? this.idleFrames + 1 : 0
     if (this.idleFrames < 3) {
-      if (this.composer) this.composer.render(dt)
+      if (this.composer && (!this.lite || amount)) this.composer.render(dt)
       else this.renderer.render(this.scene, this.camera)
       this.placePage()
     }
@@ -1102,6 +1403,7 @@ export class RoomEngine {
   }
 
   dispose() {
+    this.sounds.dispose()
     this.disposed = true
     cancelAnimationFrame(this.animation)
     this.unlock()
