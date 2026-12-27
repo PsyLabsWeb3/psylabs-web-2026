@@ -8,6 +8,10 @@
  * - "Ghost" integration using mix-blend-mode to merge with window surface.
  */
 import WindowContainer from '../components/os/WindowContainer.vue'
+import { playlists } from '../data/playlists'
+import { widgetUrl } from '../lib/room/soundcloud'
+
+const playerUrl = widgetUrl(playlists[0]!)
 </script>
 
 <template>
@@ -26,7 +30,7 @@ import WindowContainer from '../components/os/WindowContainer.vue'
           scrolling="no" 
           frameborder="no" 
           allow="autoplay" 
-          src="https://w.soundcloud.com/player/?url=https%3A//soundcloud.com/mandarina-703417767/sets/v&color=%23843BFD&auto_play=false&hide_related=false&show_comments=false&show_user=false&show_reposts=false&show_teaser=false&visual=false&buying=false&sharing=false&download=false&show_playcount=false&show_artwork=false"
+          :src="playerUrl"
           class="soundcloud-ghost-filter opacity-80 group-hover:opacity-100 transition-all duration-700"
           title="Psy Labs Official Playlist"
         ></iframe>

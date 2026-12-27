@@ -12,6 +12,8 @@ import { useRouter } from 'vue-router'
 const router = useRouter()
 const currentTime = ref('')
 const isMenuOpen = ref(false)
+// Inside the room's computer the page is framed and already has its own way back
+const isStandalone = window.self === window.top
 
 /**
  * Toggles the visibility of the primary Start Menu.
@@ -97,6 +99,14 @@ function navigateTo(path: string) {
             class="w-full text-left px-4 py-3 hover:bg-psy-violet/30 hover:text-psy-yellow rounded-xl font-bold uppercase transition-all duration-300 flex items-center"
           >
             <span class="text-xs">Music</span>
+          </button>
+
+          <button 
+            v-if="isStandalone"
+            @click="navigateTo('/')"
+            class="w-full text-left px-4 py-3 hover:bg-psy-violet/30 hover:text-psy-yellow rounded-xl font-bold uppercase transition-all duration-300 flex items-center"
+          >
+            <span class="text-xs">Room</span>
           </button>
         </div>
       </div>
