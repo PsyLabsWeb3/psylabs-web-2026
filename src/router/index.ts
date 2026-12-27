@@ -11,6 +11,11 @@ const router = createRouter({
     routes: [
         {
             path: '/',
+            name: 'Room',
+            component: () => import('../views/RoomView.vue'),
+        },
+        {
+            path: '/desktop',
             name: 'Desktop',
             component: () => import('../components/os/DesktopLayout.vue'),
             children: [
@@ -20,52 +25,52 @@ const router = createRouter({
                     component: () => import('../views/DesktopHome.vue'),
                 },
                 {
-                    path: 'who-we-are',
+                    path: '/who-we-are',
                     name: 'WhoWeAre',
                     component: () => import('../views/WhoWeAre.vue'),
                 },
                 {
-                    path: 'achievements',
+                    path: '/achievements',
                     name: 'Achievements',
                     component: () => import('../views/Achievements.vue'),
                 },
                 {
-                    path: 'achievements/:id',
+                    path: '/achievements/:id',
                     name: 'AchievementDetail',
                     component: () => import('../views/AchievementDetail.vue'),
                 },
                 {
-                    path: 'portfolio',
+                    path: '/portfolio',
                     name: 'Portfolio',
                     component: () => import('../views/Portfolio.vue'),
                 },
                 {
-                    path: 'portfolio/:id',
+                    path: '/portfolio/:id',
                     name: 'PortfolioDetail',
                     component: () => import('../views/PortfolioDetail.vue'),
                 },
                 {
-                    path: 'team',
+                    path: '/team',
                     name: 'Team',
                     component: () => import('../views/Team.vue'),
                 },
                 {
-                    path: 'contact',
+                    path: '/contact',
                     name: 'Contact',
                     component: () => import('../views/Contact.vue'),
                 },
                 {
-                    path: 'terminal',
+                    path: '/terminal',
                     name: 'Terminal',
                     component: () => import('../views/TerminalView.vue'),
                 },
                 {
-                    path: 'music',
+                    path: '/music',
                     name: 'Music',
                     component: () => import('../views/MusicView.vue'),
                 },
                 {
-                    path: 'games',
+                    path: '/games',
                     name: 'Games',
                     component: () => import('../views/GamesView.vue'),
                 }

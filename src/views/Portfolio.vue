@@ -22,7 +22,7 @@ import { projects } from '../data/portfolio'
       >
         <div>
           <div class="flex justify-between items-start mb-6">
-            <h2 class="text-xl md:text-2xl font-bold uppercase text-white font-system tracking-tighter group-hover:text-psy-yellow transition-colors leading-[1.1] break-words hyphens-auto pr-2">
+            <h2 class="text-base xl:text-lg min-w-0 font-bold uppercase text-white font-system tracking-tighter group-hover:text-psy-yellow transition-colors leading-[1.1] break-words hyphens-auto pr-2">
               {{ project.title }}
             </h2>
           </div>

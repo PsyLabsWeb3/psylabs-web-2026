@@ -11,4 +11,5 @@ import router from './router'
 
 const app = createApp(App)
 app.use(router)
-app.mount('#app')
+// Keep the loading symbol from index.html until the first view can replace it
+void router.isReady().then(() => app.mount('#app'))

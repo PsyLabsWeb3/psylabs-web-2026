@@ -116,7 +116,7 @@ function toggleMaximize() {
  * Executes cleanup and restores the primary desktop route.
  */
 function closeWindow() {
-  router.push('/')
+  router.push('/desktop')
 }
 
 /**
