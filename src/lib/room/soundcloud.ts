@@ -6,13 +6,12 @@ import type { Playlist } from '../../data/playlists'
 
 const ORIGIN = 'https://w.soundcloud.com'
 
-export function widgetUrl({ url, secretToken }: Playlist) {
+export function widgetUrl({ url }: Playlist) {
   const query = new URLSearchParams({
     url, color: '#843BFD', auto_play: 'false', hide_related: 'true', show_comments: 'false',
     show_user: 'true', show_reposts: 'false', show_teaser: 'false', visual: 'false', buying: 'false',
     sharing: 'false', download: 'false', show_playcount: 'false', show_artwork: 'false',
   })
-  if (secretToken) query.set('secret_token', secretToken)
   return `${ORIGIN}/player/?${query}`
 }
 
