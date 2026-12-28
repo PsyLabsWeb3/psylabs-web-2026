@@ -30,6 +30,8 @@ export class RoomSounds {
   private lastStep = 0
   private abort = new AbortController()
   private silenced = false
+  private audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession
+  private previousSessionType: string | null = null
 
   constructor() {
     try { this.silenced = localStorage.getItem(STORAGE_KEY) === 'true' } catch { /* Private mode */ }
@@ -47,9 +49,12 @@ export class RoomSounds {
     this.silenced = value
     try { localStorage.setItem(STORAGE_KEY, String(value)) } catch { /* Private mode */ }
     if (this.context) this.master?.gain.setTargetAtTime(value ? 0 : 1, this.context.currentTime, .03)
+    if (!value) this.unlock()
   }
 
   async load() {
+    // Decode while the room loads; the first gesture only needs to resume the context.
+    this.prepare()
     await Promise.all(FILES.map(async name => {
       try {
         const response = await fetch(`/sounds/${name}.mp3`, { signal: this.abort.signal })
@@ -66,11 +71,28 @@ export class RoomSounds {
     const data = this.data.get(name)
     if (!data || !this.context) return
     this.data.delete(name)
-    this.buffers.set(name, await this.context.decodeAudioData(data))
+    const buffer = await this.context.decodeAudioData(data)
+    if (!this.abort.signal.aborted) this.buffers.set(name, buffer)
   }
 
   private unlock() {
     if (this.abort.signal.aborted || document.hidden) return
+    // iOS defaults Web Audio to ambient, which follows the ringer's silent switch.
+    // Declare the room as media playback without changing the device's mute or volume.
+    if (!this.silenced && this.audioSession && this.previousSessionType === null) {
+      try {
+        const previous = this.audioSession.type
+        this.audioSession.type = 'playback'
+        this.previousSessionType = previous
+      } catch { /* Audio Session is optional; keep the normal Web Audio path. */ }
+    }
+    this.prepare()
+    if (this.context && this.context.state !== 'running') void this.context.resume().catch(() => {})
+  }
+
+  /** Preparing and decoding does not start playback or unlock browser audio. */
+  private prepare() {
+    if (this.abort.signal.aborted) return
     if (!this.context) {
       try { this.context = new AudioContext() } catch { return }
       const { context } = this
@@ -106,7 +128,6 @@ export class RoomSounds {
       dull.connect(again).connect(repeat)
       for (const name of [...this.data.keys()]) void this.decode(name).catch(() => {})
     }
-    if (this.context.state !== 'running') void this.context.resume().catch(() => {})
   }
 
   /** The ears travel with the camera. */
@@ -178,6 +199,11 @@ export class RoomSounds {
   dispose() {
     this.abort.abort()
     void this.context?.close().catch(() => {})
+    if (this.audioSession && this.previousSessionType !== null) {
+      try {
+        if (this.audioSession.type === 'playback') this.audioSession.type = this.previousSessionType
+      } catch { /* The platform may have already ended the audio session. */ }
+    }
     this.context = null
     this.buffers.clear()
     this.data.clear()

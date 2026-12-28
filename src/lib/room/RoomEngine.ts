@@ -222,6 +222,7 @@ export class RoomEngine {
   }
 
   async load() {
+    const sounds = this.sounds.load()
     const response = await fetch('/models/psy-room-v02.json', { signal: this.abort.signal })
     if (!response.ok) throw new Error('The room could not be loaded.')
     this.manifest = await response.json() as RoomManifest
@@ -235,6 +236,7 @@ export class RoomEngine {
       new THREE.TextureLoader().loadAsync('/brand/psy-symbol-violet.png'),
       new THREE.TextureLoader().loadAsync('/brand/psy-imagotipo-violet.webp'),
       new THREE.TextureLoader().loadAsync('/brand/psy-glasses.webp'),
+      sounds,
     ])
     if (this.disposed) {
       draco.dispose()
@@ -270,7 +272,7 @@ export class RoomEngine {
     this.poseCamera(0)
     this.callbacks.progress(100)
     this.animation = requestAnimationFrame(this.tick)
-    // Not needed to enter: hands and sounds arrive after the room
+    // Hands can arrive after the room; sounds are already decoded.
     const loader = new GLTFLoader().setDRACOLoader(draco)
     const hands: [string, (model: THREE.Object3D) => void][] = [
       ['psy-hand', model => this.mural?.setHand(model)],
@@ -282,7 +284,6 @@ export class RoomEngine {
       .then(({ scene }) => { if (this.disposed) this.disposeObject(scene); else use(scene) })
       .catch(cause => console.warn(`The hand "${name}" could not be loaded:`, cause))))
       .finally(() => draco.dispose())
-    void this.sounds.load()
   }
 
   /** Swap the exported materials for unlit ones and collect the moving parts. */
@@ -924,7 +925,7 @@ export class RoomEngine {
       const frame = document.createElement('iframe')
       frame.src = '/desktop'
       frame.title = 'Psy Labs OS'
-      frame.setAttribute('allow', 'fullscreen')
+      frame.setAttribute('allow', 'fullscreen; autoplay; encrypted-media')
       // Same origin: Escape must leave the computer even while the page has focus.
       frame.addEventListener('load', () => {
         this.pageLoaded = true

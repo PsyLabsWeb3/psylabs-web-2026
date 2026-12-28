@@ -6,9 +6,9 @@ import type { Playlist } from '../../data/playlists'
 
 const ORIGIN = 'https://w.soundcloud.com'
 
-export function widgetUrl({ url }: Playlist) {
+export function widgetUrl({ url }: Playlist, { autoPlay = false }: { autoPlay?: boolean } = {}) {
   const query = new URLSearchParams({
-    url, color: '#843BFD', auto_play: 'false', hide_related: 'true', show_comments: 'false',
+    url, color: '#843BFD', auto_play: String(autoPlay), hide_related: 'true', show_comments: 'false',
     show_user: 'true', show_reposts: 'false', show_teaser: 'false', visual: 'false', buying: 'false',
     sharing: 'false', download: 'false', show_playcount: 'false', show_artwork: 'false',
   })
@@ -17,6 +17,7 @@ export function widgetUrl({ url }: Playlist) {
 
 export interface WidgetEvents {
   ready: () => void
+  playRequested?: () => void
   play: () => void
   pause: () => void
   finish: () => void
@@ -27,25 +28,34 @@ export class SoundCloudWidget {
   private abort = new AbortController()
   private volume = -1
   private frame: () => HTMLIFrameElement | null
+  private playing = false
 
   constructor(frame: () => HTMLIFrameElement | null, events: WidgetEvents) {
     this.frame = frame
     window.addEventListener('message', event => {
       if (event.origin !== ORIGIN || event.source !== this.frame()?.contentWindow) return
-      let data: { method?: string; value?: { title?: string } | null } | null = null
+      let data: { method?: string; value?: { title?: string; currentPosition?: number } | null } | null = null
       try { data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data } catch { return }
       switch (data?.method) {
         case 'ready':
           this.volume = -1
-          for (const name of ['play', 'pause', 'finish']) this.send('addEventListener', name)
+          this.playing = false
+          for (const name of ['play', 'pause', 'finish', 'playProgress']) this.send('addEventListener', name)
           events.ready()
           break
         case 'play':
           this.send('getCurrentSound')
-          events.play()
+          events.playRequested?.()
           break
-        case 'pause': events.pause(); break
-        case 'finish': events.finish(); break
+        case 'playProgress':
+          // iOS can report play at position zero and immediately reject playback.
+          if (!this.playing && (data.value?.currentPosition ?? 0) > 0) {
+            this.playing = true
+            events.play()
+          }
+          break
+        case 'pause': this.playing = false; events.pause(); break
+        case 'finish': this.playing = false; events.finish(); break
         case 'getCurrentSound': if (data.value?.title) events.title(data.value.title)
       }
     }, { signal: this.abort.signal })
