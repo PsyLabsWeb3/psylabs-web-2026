@@ -11,7 +11,7 @@ import WindowContainer from '../components/os/WindowContainer.vue'
 import { playlists } from '../data/playlists'
 import { widgetUrl } from '../lib/room/soundcloud'
 
-const playerUrl = widgetUrl(playlists[0]!)
+const playerUrl = widgetUrl(playlists[0]!, { autoPlay: true })
 </script>
 
 <template>
@@ -29,7 +29,7 @@ const playerUrl = widgetUrl(playlists[0]!)
           height="100%" 
           scrolling="no" 
           frameborder="no" 
-          allow="autoplay" 
+          allow="autoplay; encrypted-media"
           :src="playerUrl"
           class="soundcloud-ghost-filter opacity-80 group-hover:opacity-100 transition-all duration-700"
           title="Psy Labs Official Playlist"

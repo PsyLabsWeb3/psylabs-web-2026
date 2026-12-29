@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { playlists } from '../data/playlists'
 import { SoundCloudWidget, widgetUrl } from '../lib/room/soundcloud'
 import type { RoomEngine, InteractionId, MusicState } from '../lib/room/RoomEngine'
@@ -20,9 +20,13 @@ const music = ref<MusicState>('off')
 const noSignal = ref(false)
 const muted = ref(false)
 const player = ref<HTMLIFrameElement | null>(null)
-// Loaded the first time someone turns the sound system on
+// Mobile prepares the silent widget when looking at the stereo so its real Play can receive the first tap.
 const playerUrl = ref('')
 const isMobile = ref(false)
+const playerReady = ref(false)
+const musicUnlocked = ref(false)
+const nativeMusicStart = computed(() => isMobile.value && !musicUnlocked.value && music.value === 'off'
+  && !noSignal.value && target.value?.id === 'music' && !loading.value && !error.value && !screenOpen.value && !panel.value && paint.value === 'off')
 const interactionButton = ref<HTMLButtonElement | null>(null)
 const dialog = ref<HTMLElement | null>(null)
 const dialogClose = ref<HTMLButtonElement | null>(null)
@@ -33,7 +37,6 @@ let tuneTimer: ReturnType<typeof setTimeout> | undefined
 let signalTimer: ReturnType<typeof setTimeout> | undefined
 let pauseTimer: ReturnType<typeof setTimeout> | undefined
 let finishTimer: ReturnType<typeof setTimeout> | undefined
-let playerReady = false
 let tuned = false
 let songTitle = ''
 let disposed = false
@@ -63,6 +66,7 @@ function setMusic(state: MusicState) {
   engine?.setMusic(state, songTitle)
 }
 function toggleMusic() {
+  if (isMobile.value && !musicUnlocked.value && music.value === 'off') return
   if (music.value === 'off') tuneIn()
   else musicOff()
 }
@@ -72,8 +76,9 @@ function tuneIn() {
   noSignal.value = false
   tuned = false
   setMusic('tuning')
-  if (!playerUrl.value) playerUrl.value = widgetUrl(source)
-  // Let the display be read before the song starts
+  // Created only after the visitor turns the stereo on; entering the room stays silent.
+  if (!playerUrl.value) playerUrl.value = widgetUrl(source, { autoPlay: true })
+  // Retry through the API if the widget has not already started itself.
   tuneTimer = setTimeout(() => { tuned = true; startSong() }, 1400)
   signalTimer = setTimeout(() => {
     musicOff()
@@ -82,13 +87,16 @@ function tuneIn() {
   }, 12000)
 }
 function startSong() {
-  if (music.value !== 'tuning' || !tuned || !playerReady) return
+  if (music.value !== 'tuning' || !tuned || !playerReady.value) return
   widget?.setVolume((engine?.musicLevel() ?? 1) * 100)
   widget?.play()
 }
 function musicOff() {
   clearTimeout(tuneTimer)
   clearTimeout(signalTimer)
+  clearTimeout(pauseTimer)
+  clearTimeout(finishTimer)
+  if (music.value === 'tuning') musicUnlocked.value = false
   widget?.pause()
   setMusic('off')
 }
@@ -151,7 +159,15 @@ function onKey(event: KeyboardEvent) {
 onMounted(async () => {
   setMobile()
   widget = new SoundCloudWidget(() => player.value, {
-    ready: () => { playerReady = true; startSong() },
+    ready: () => { playerReady.value = true; startSong() },
+    playRequested: () => {
+      if (!nativeMusicStart.value) return
+      // The tap lands on SoundCloud's own Play. Pause the priming attempt while the hand
+      // reaches the knob; the same media element can then resume at the point of contact.
+      widget?.pause()
+      musicUnlocked.value = true
+      engine?.interact()
+    },
     play: () => {
       clearTimeout(pauseTimer)
       clearTimeout(finishTimer)
@@ -160,7 +176,12 @@ onMounted(async () => {
       setMusic('on')
     },
     // Paused from outside the room, for example with the keyboard media keys
-    pause: () => { pauseTimer = setTimeout(() => { if (music.value === 'on') musicOff() }, 1500) },
+    pause: () => {
+      clearTimeout(pauseTimer)
+      pauseTimer = setTimeout(() => {
+        if (music.value === 'on') musicOff()
+      }, 1500)
+    },
     finish: () => { finishTimer = setTimeout(() => { if (music.value === 'on') widget?.restart() }, 1000) },
     title: value => {
       songTitle = value
@@ -175,7 +196,13 @@ onMounted(async () => {
     if (disposed || !host.value) return
     engine = new Engine(host.value, {
       progress: value => { progress.value = value },
-      target: value => { target.value = value },
+      target: value => {
+        target.value = value
+        const source = playlists[0]
+        if (isMobile.value && value?.id === 'music' && source && !playerUrl.value) {
+          playerUrl.value = widgetUrl(source)
+        }
+      },
       interact,
       screen: open => { screenOpen.value = open },
       paint: state => { paint.value = state },
@@ -226,7 +253,7 @@ onBeforeUnmount(() => {
 
     <template v-if="!loading && !error && !screenOpen && !panel && paint === 'off'">
       <div v-if="locked || isMobile" class="room-reticle" :class="{ 'has-target': target }" aria-hidden="true"><span /></div>
-      <button v-if="target" ref="interactionButton" class="interaction-prompt" aria-live="polite" @click="triggerInteraction">
+      <button v-if="target && !nativeMusicStart" ref="interactionButton" class="interaction-prompt" aria-live="polite" @click="triggerInteraction">
         <template v-if="target.id === 'music' && music === 'tuning'">Tuning in...</template>
         <template v-else-if="target.id === 'music' && noSignal">No signal</template>
         <template v-else><kbd v-if="!isMobile">E</kbd>{{ target.label }}</template>
@@ -264,8 +291,11 @@ onBeforeUnmount(() => {
         </p>
       </section>
     </div>
-    <!-- Plays the sound system. Kept rendered: browsers may throttle a player that is not displayed -->
-    <iframe v-if="playerUrl" ref="player" class="sound-source" :src="playerUrl" title="Sound system" allow="autoplay" aria-hidden="true" tabindex="-1" />
+    <!-- The first mobile tap reaches the real widget control, not an API message. -->
+    <span v-if="nativeMusicStart" class="native-music-label" aria-live="polite">{{ playerReady ? target?.label : 'Tuning in...' }}</span>
+    <div v-if="playerUrl" class="sound-source" :class="{ 'is-control': nativeMusicStart && playerReady }">
+      <iframe ref="player" :src="playerUrl" title="Sound system" allow="autoplay; encrypted-media" scrolling="no" :aria-hidden="!(nativeMusicStart && playerReady)" :tabindex="nativeMusicStart && playerReady ? 0 : -1" />
+    </div>
   </main>
 </template>
 
@@ -328,6 +358,11 @@ onBeforeUnmount(() => {
 .discovery-close { position:absolute; right:16px; top:12px; padding:6px; background:none; border:0; font-size:24px; color:#c6bed9; cursor:pointer; }
 .discovery-card h2 { font-size:28px; line-height:1.15; text-transform:none; letter-spacing:-.03em; margin:0 0 16px; }
 .sound-source { position:absolute; left:0; bottom:0; width:320px; height:166px; border:0; opacity:0; pointer-events:none; z-index:-1; }
+.sound-source iframe { position:absolute; left:0; top:0; display:block; width:320px; height:166px; border:0; }
+/* Classic widget, without artwork: expose only its 43px native Play at (8,11). */
+.sound-source.is-control { left:auto; right:24px; bottom:80px; width:43px; height:43px; border-radius:50%; overflow:hidden; opacity:1; pointer-events:auto; z-index:3; }
+.sound-source.is-control iframe { left:-8px; top:-11px; }
+.native-music-label { position:absolute; right:80px; bottom:91px; z-index:3; font-size:18px; text-shadow:0 1px 8px #05050a; pointer-events:none; }
 .walk-stick { position:absolute; left:24px; bottom:74px; z-index:4; width:116px; height:116px; display:grid; place-items:center; background:#15122280; border:1px solid #ffffff30; border-radius:50%; touch-action:none; user-select:none; -webkit-user-select:none; }
 .walk-stick span { width:48px; height:48px; background:#f3f2eed9; border-radius:50%; pointer-events:none; }
 button:focus-visible,a:focus-visible { outline:2px solid var(--color-psy-yellow); outline-offset:4px; }
